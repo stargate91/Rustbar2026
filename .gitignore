@@ -1,0 +1,31 @@
+# Cargo / Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Note: Cargo.lock is intentionally tracked for reproducible builds of the binary app (apps/rustbar).
+
+# Runtime database & SQLite temporary files (if created in repo root)
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Logs & local environment
+*.log
+.env
+.env.*
+
+# Editor / IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+

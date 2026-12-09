@@ -1,0 +1,68 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rb-core",
+    "crates/rb-titlefmt",
+    "crates/rb-library",
+    "crates/rb-audio",
+    "crates/rb-ui",
+    "apps/rustbar",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.95"
+
+[workspace.dependencies]
+rb-core = { path = "crates/rb-core" }
+rb-titlefmt = { path = "crates/rb-titlefmt" }
+rb-library = { path = "crates/rb-library" }
+rb-audio = { path = "crates/rb-audio" }
+rb-ui = { path = "crates/rb-ui" }
+
+# Core / Utilities
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+crossbeam-channel = "0.5"
+directories = "6.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+rayon = "1.12"
+
+# Audio & DSP
+symphonia = { version = "0.6", features = ["all"] }
+opus-decoder = "0.1"
+wasapi = "0.28"
+cpal = "0.18"
+rtrb = "0.4"
+rubato = "5.1"
+ebur128 = "0.1"
+realfft = "3.5"
+
+# Metadata & Storage
+lofty = "0.26"
+rusqlite = { version = "0.43", features = ["bundled"] }
+notify = "9.0"
+
+# UI & OS Integration
+egui = { version = "0.38", features = ["serde"] }
+eframe = { version = "0.38", features = ["persistence"] }
+egui_extras = { version = "0.38", features = ["image"] }
+egui_tiles = "0.19"
+egui_table = "0.12"
+rfd = "0.18"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
+souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
+tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
+raw-window-handle = "0.6"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+

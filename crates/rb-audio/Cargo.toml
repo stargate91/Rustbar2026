@@ -1,0 +1,24 @@
+[package]
+name = "rb-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rb-core = { workspace = true }
+symphonia = { workspace = true }
+opus-decoder = { workspace = true }
+cpal = { workspace = true }
+rtrb = { workspace = true }
+rubato = { workspace = true }
+ebur128 = { workspace = true }
+realfft = { workspace = true }
+serde = { workspace = true }
+crossbeam-channel = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+wasapi = { workspace = true }
+

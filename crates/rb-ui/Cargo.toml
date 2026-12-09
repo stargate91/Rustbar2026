@@ -1,0 +1,28 @@
+[package]
+name = "rb-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rb-core = { workspace = true }
+rb-titlefmt = { workspace = true }
+rb-library = { workspace = true }
+rb-audio = { workspace = true }
+egui = { workspace = true }
+eframe = { workspace = true }
+egui_extras = { workspace = true }
+egui_tiles = { workspace = true }
+egui_table = { workspace = true }
+rfd = { workspace = true }
+image = { workspace = true }
+souvlaki = { workspace = true }
+tray-icon = { workspace = true }
+raw-window-handle = { workspace = true }
+rayon = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+crossbeam-channel = { workspace = true }
+tracing = { workspace = true }
+

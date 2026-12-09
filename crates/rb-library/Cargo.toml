@@ -1,0 +1,19 @@
+[package]
+name = "rb-library"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rb-core = { workspace = true }
+rb-titlefmt = { workspace = true }
+rb-audio = { workspace = true }
+lofty = { workspace = true }
+rusqlite = { workspace = true }
+notify = { workspace = true }
+rayon = { workspace = true }
+crossbeam-channel = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+

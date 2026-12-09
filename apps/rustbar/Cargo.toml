@@ -1,0 +1,18 @@
+[package]
+name = "rustbar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rb-core = { workspace = true }
+rb-library = { workspace = true }
+rb-audio = { workspace = true }
+rb-ui = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true }
+directories = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
