@@ -1,6 +1,8 @@
 use eframe::egui;
 use rb_audio::OutputMode;
-use rb_audio::dsp::{CrossfeedConfig, EQ_BAND_CENTERS_HZ, EqConfig};
+use rb_audio::dsp::{
+    CrossfeedConfig, DownmixMode, DspKind, EQ_BAND_CENTERS_HZ, EqConfig, SkipSilenceConfig,
+};
 use rb_core::{PlaybackOrder, ReplayGainMode, Track};
 use rb_library::masstagger::guess_tags_from_filename;
 use rb_library::ops::{ConverterFormat, preview_target_path};
@@ -10,6 +12,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::ColumnSpec;
+use crate::shortcuts::{ShortcutAction, ShortcutCombo, capture_pressed_combo, default_shortcuts};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ThemePreset {
@@ -41,11 +44,17 @@ impl Default for ThemeConfig {
 pub fn apply_theme(ctx: &egui::Context, cfg: &ThemeConfig) {
     let mut visuals = match cfg.preset {
         ThemePreset::Dark => egui::Visuals::dark(),
-        ThemePreset::Light => egui::Visuals::light(),
+        ThemePreset::Light => {
+            let mut v = egui::Visuals::light();
+            v.extreme_bg_color = egui::Color32::from_rgb(230, 234, 240);
+            v
+        }
         ThemePreset::ClassicFoobar => {
             let mut v = egui::Visuals::light();
-            v.panel_fill = egui::Color32::from_rgb(240, 240, 240);
-            v.faint_bg_color = egui::Color32::from_rgb(232, 232, 236);
+            v.panel_fill = egui::Color32::from_rgb(236, 236, 236);
+            v.window_fill = egui::Color32::from_rgb(242, 242, 242);
+            v.faint_bg_color = egui::Color32::from_rgb(228, 230, 234);
+            v.extreme_bg_color = egui::Color32::from_rgb(220, 222, 226);
             v
         }
     };
@@ -53,7 +62,11 @@ pub fn apply_theme(ctx: &egui::Context, cfg: &ThemeConfig) {
     visuals.selection.bg_fill = accent.gamma_multiply(0.35);
     visuals.selection.stroke = egui::Stroke::new(1.0, accent);
     ctx.set_visuals(visuals);
-    ctx.set_pixels_per_point(cfg.font_scale.clamp(0.8, 1.5));
+
+    let zoom = cfg.font_scale.clamp(0.8, 1.5);
+    if (ctx.zoom_factor() - zoom).abs() > 1e-4 {
+        ctx.set_zoom_factor(zoom);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -63,6 +76,7 @@ pub enum PrefTab {
     Equalizer,
     Columns,
     Appearance,
+    Shortcuts,
     Library,
 }
 
@@ -73,6 +87,8 @@ pub struct PreferencesState {
     pub available_devices: Vec<String>,
     pub new_col_title: String,
     pub new_col_pattern: String,
+    pub pending_scale_commit_at: Option<std::time::Instant>,
+    pub capturing_shortcut: Option<ShortcutAction>,
 }
 
 #[derive(Default)]
@@ -81,6 +97,13 @@ pub struct AutoplaylistDialog {
     pub editing_playlist_idx: Option<usize>,
     pub name: String,
     pub query: String,
+}
+
+#[derive(Default)]
+pub struct RenamePlaylistDialog {
+    pub open: bool,
+    pub playlist_idx: Option<usize>,
+    pub name: String,
 }
 
 pub struct FileOpsDialog {
@@ -120,10 +143,20 @@ impl Default for ConverterDialog {
 }
 
 #[derive(Default)]
+pub struct OpenLocationDialog {
+    pub open: bool,
+    pub url: String,
+    pub name: String,
+}
+
+#[derive(Default)]
 pub struct PrefActions {
     pub set_output_config: Option<(Option<String>, OutputMode)>,
     pub eq_changed: bool,
     pub crossfeed_changed: bool,
+    pub skip_silence_changed: bool,
+    pub downmix_changed: bool,
+    pub dsp_order_changed: bool,
     pub limiter_changed: bool,
     pub columns_changed: bool,
     pub theme_changed: bool,
@@ -141,9 +174,13 @@ pub struct PrefWindowArgs<'a> {
     pub playback_order: &'a mut PlaybackOrder,
     pub eq_config: &'a mut EqConfig,
     pub crossfeed: &'a mut CrossfeedConfig,
+    pub skip_silence: &'a mut SkipSilenceConfig,
+    pub downmix_mode: &'a mut DownmixMode,
+    pub dsp_order: &'a mut Vec<DspKind>,
     pub limiter_enabled: &'a mut bool,
     pub columns: &'a mut Vec<ColumnSpec>,
     pub theme: &'a mut ThemeConfig,
+    pub shortcuts: &'a mut std::collections::BTreeMap<ShortcutAction, ShortcutCombo>,
     pub roots: &'a [PathBuf],
 }
 
@@ -161,9 +198,13 @@ pub fn show_preferences_window(
         playback_order,
         eq_config,
         crossfeed,
+        skip_silence,
+        downmix_mode,
+        dsp_order,
         limiter_enabled,
         columns,
         theme,
+        shortcuts,
         roots,
     } = args;
     let mut actions = PrefActions::default();
@@ -182,6 +223,7 @@ pub fn show_preferences_window(
                 ui.selectable_value(&mut state.tab, PrefTab::Equalizer, "Equalizer (DSP)");
                 ui.selectable_value(&mut state.tab, PrefTab::Columns, "Playlist Columns");
                 ui.selectable_value(&mut state.tab, PrefTab::Appearance, "Appearance");
+                ui.selectable_value(&mut state.tab, PrefTab::Shortcuts, "Shortcuts");
                 ui.selectable_value(&mut state.tab, PrefTab::Library, "Media Library");
             });
             ui.separator();
@@ -260,10 +302,9 @@ pub fn show_preferences_window(
                     ui.add_space(12.0);
                     ui.heading("Playback Order");
                     ui.horizontal_wrapped(|ui| {
-                        ui.radio_value(playback_order, PlaybackOrder::Default, "Default");
-                        ui.radio_value(playback_order, PlaybackOrder::RepeatPlaylist, "Repeat Playlist");
-                        ui.radio_value(playback_order, PlaybackOrder::RepeatTrack, "Repeat Track");
-                        ui.radio_value(playback_order, PlaybackOrder::ShuffleTracks, "Shuffle");
+                        for ord in PlaybackOrder::ALL {
+                            ui.radio_value(playback_order, ord, ord.label());
+                        }
                     });
                 }
 
@@ -388,23 +429,126 @@ pub fn show_preferences_window(
                             }
                         });
                     });
+                    ui.separator();
+
+                    ui.strong("Skip Silence & Channel Mixer");
+                    if ui
+                        .checkbox(&mut skip_silence.enabled, "Skip Sustained Digital Silence")
+                        .changed()
+                    {
+                        actions.skip_silence_changed = true;
+                    }
+                    ui.add_enabled_ui(skip_silence.enabled, |ui| {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add(
+                                    egui::Slider::new(&mut skip_silence.threshold_db, -80.0..=-18.0)
+                                        .text("Threshold (dBFS)")
+                                        .fixed_decimals(0),
+                                )
+                                .changed()
+                            {
+                                actions.skip_silence_changed = true;
+                            }
+                            if ui
+                                .add(
+                                    egui::Slider::new(&mut skip_silence.min_silence_ms, 50..=3000)
+                                        .text("Min ms"),
+                                )
+                                .changed()
+                            {
+                                actions.skip_silence_changed = true;
+                            }
+                        });
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.label("Channel Mode:");
+                        for mode in [DownmixMode::Off, DownmixMode::MonoFold, DownmixMode::SwapChannels] {
+                            if ui.radio_value(downmix_mode, mode, mode.label()).changed() {
+                                actions.downmix_changed = true;
+                            }
+                        }
+                    });
+                    ui.separator();
+
+                    ui.horizontal(|ui| {
+                        ui.strong("DSP Processing Order");
+                        if ui.small_button("Reset Order").clicked() {
+                            *dsp_order = DspKind::DEFAULT_ORDER.to_vec();
+                            actions.dsp_order_changed = true;
+                        }
+                    });
+                    let len = dsp_order.len();
+                    let mut swap_idx: Option<(usize, usize)> = None;
+                    for (idx, kind) in dsp_order.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            if ui.add_enabled(idx > 0, egui::Button::new("^").small()).clicked() {
+                                swap_idx = Some((idx, idx - 1));
+                            }
+                            if ui
+                                .add_enabled(idx + 1 < len, egui::Button::new("v").small())
+                                .clicked()
+                            {
+                                swap_idx = Some((idx, idx + 1));
+                            }
+                            ui.label(format!("{}. {}", idx + 1, kind.label()));
+                        });
+                    }
+                    if let Some((a, b)) = swap_idx {
+                        dsp_order.swap(a, b);
+                        actions.dsp_order_changed = true;
+                    }
                 }
 
                 PrefTab::Columns => {
                     ui.label("Configure custom Title Formatting columns (column 0 is always Playing indicator):");
                     ui.separator();
                     let mut remove_idx: Option<usize> = None;
+                    let mut swap_indices: Option<(usize, usize)> = None;
+                    let col_count = columns.len();
                     egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
                         for (i, col) in columns.iter_mut().enumerate().skip(1) {
                             ui.horizontal(|ui| {
                                 if ui
-                                    .add_sized([110.0, 20.0], egui::TextEdit::singleline(&mut col.title))
+                                    .add_enabled(i > 1, egui::Button::new("^"))
+                                    .on_hover_text("Move Left")
+                                    .clicked()
+                                {
+                                    swap_indices = Some((i, i - 1));
+                                }
+                                if ui
+                                    .add_enabled(i + 1 < col_count, egui::Button::new("v"))
+                                    .on_hover_text("Move Right")
+                                    .clicked()
+                                {
+                                    swap_indices = Some((i, i + 1));
+                                }
+                                if ui
+                                    .add_sized([100.0, 20.0], egui::TextEdit::singleline(&mut col.title))
                                     .changed()
                                 {
                                     actions.columns_changed = true;
                                 }
+                                let pat_resp = ui.add_sized(
+                                    [220.0, 20.0],
+                                    egui::TextEdit::singleline(&mut col.pattern),
+                                );
+                                if pat_resp.changed() {
+                                    actions.columns_changed = true;
+                                }
+                                if !col.pattern.is_empty()
+                                    && let Err(err) = TitleFormat::compile(&col.pattern)
+                                {
+                                    ui.colored_label(egui::Color32::LIGHT_RED, "!")
+                                        .on_hover_text(format!("Pattern error: {err}"));
+                                }
                                 if ui
-                                    .add_sized([280.0, 20.0], egui::TextEdit::singleline(&mut col.pattern))
+                                    .add(
+                                        egui::DragValue::new(&mut col.width)
+                                            .range(24.0..=600.0)
+                                            .suffix("px"),
+                                    )
                                     .changed()
                                 {
                                     actions.columns_changed = true;
@@ -415,6 +559,10 @@ pub fn show_preferences_window(
                             });
                         }
                     });
+                    if let Some((a, b)) = swap_indices {
+                        columns.swap(a, b);
+                        actions.columns_changed = true;
+                    }
                     if let Some(idx) = remove_idx {
                         columns.remove(idx);
                         actions.columns_changed = true;
@@ -430,9 +578,10 @@ pub fn show_preferences_window(
                             egui::TextEdit::singleline(&mut state.new_col_pattern)
                                 .hint_text("%genre% / %date%"),
                         );
-                        if ui.button("Add Column").clicked()
-                            && !state.new_col_title.trim().is_empty()
-                        {
+                        let new_valid = state.new_col_pattern.is_empty()
+                            || TitleFormat::compile(&state.new_col_pattern).is_ok();
+                        let can_add = !state.new_col_title.trim().is_empty() && new_valid;
+                        if ui.add_enabled(can_add, egui::Button::new("Add Column")).clicked() {
                             columns.push(ColumnSpec {
                                 title: std::mem::take(&mut state.new_col_title),
                                 pattern: std::mem::take(&mut state.new_col_pattern),
@@ -441,6 +590,14 @@ pub fn show_preferences_window(
                             actions.columns_changed = true;
                         }
                     });
+                    if !state.new_col_pattern.is_empty()
+                        && let Err(err) = TitleFormat::compile(&state.new_col_pattern)
+                    {
+                        ui.colored_label(
+                            egui::Color32::LIGHT_RED,
+                            format!("Pattern error: {err}"),
+                        );
+                    }
                 }
 
                 PrefTab::Appearance => {
@@ -480,15 +637,38 @@ pub fn show_preferences_window(
                     {
                         actions.theme_changed = true;
                     }
-                    if ui
-                        .add(
+                    ui.horizontal(|ui| {
+                        let scale_resp = ui.add(
                             egui::Slider::new(&mut theme.font_scale, 0.85..=1.4)
                                 .text("UI Scale")
                                 .fixed_decimals(2),
-                        )
-                        .changed()
-                    {
-                        actions.theme_changed = true;
+                        );
+                        if scale_resp.dragged() {
+                            // Never change zoom_factor mid-drag (moving layout under pointer causes flicker loop).
+                            state.pending_scale_commit_at = None;
+                            ui.label(egui::RichText::new("(release to apply)").small().weak());
+                        } else if scale_resp.drag_stopped() || scale_resp.lost_focus() {
+                            state.pending_scale_commit_at = None;
+                            actions.theme_changed = true;
+                        } else if scale_resp.changed() {
+                            // Debounce wheel scroll / step edits so continuous scrolling does not shake layout.
+                            state.pending_scale_commit_at =
+                                Some(std::time::Instant::now() + std::time::Duration::from_millis(160));
+                        }
+                        if ui.button("100%").clicked() {
+                            theme.font_scale = 1.0;
+                            state.pending_scale_commit_at = None;
+                            actions.theme_changed = true;
+                        }
+                    });
+                    if let Some(deadline) = state.pending_scale_commit_at {
+                        let now = std::time::Instant::now();
+                        if now >= deadline {
+                            state.pending_scale_commit_at = None;
+                            actions.theme_changed = true;
+                        } else {
+                            ctx.request_repaint_after(deadline - now);
+                        }
                     }
                     ui.horizontal(|ui| {
                         ui.label("Accent Color:");
@@ -501,6 +681,55 @@ pub fn show_preferences_window(
                             theme.accent_rgb = [c.r(), c.g(), c.b()];
                             actions.theme_changed = true;
                         }
+                    });
+                }
+
+                PrefTab::Shortcuts => {
+                    if let Some(target_act) = state.capturing_shortcut {
+                        let cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+                        if cancel {
+                            state.capturing_shortcut = None;
+                        } else if let Some(combo) = ctx.input(capture_pressed_combo) {
+                            shortcuts.insert(target_act, combo);
+                            state.capturing_shortcut = None;
+                        }
+                    }
+
+                    ui.horizontal(|ui| {
+                        ui.label("Click Rebind and press any key combination (Esc to cancel).");
+                        if ui.button("Reset Defaults").clicked() {
+                            *shortcuts = default_shortcuts();
+                            state.capturing_shortcut = None;
+                        }
+                    });
+                    ui.separator();
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        egui::Grid::new("shortcuts_grid")
+                            .num_columns(3)
+                            .striped(true)
+                            .show(ui, |ui| {
+                                for act in ShortcutAction::ALL {
+                                    ui.label(act.label());
+                                    let is_cap = state.capturing_shortcut == Some(act);
+                                    let binding_txt = if is_cap {
+                                        "Press key...".to_string()
+                                    } else {
+                                        shortcuts
+                                            .get(&act)
+                                            .map(ShortcutCombo::display)
+                                            .unwrap_or_else(|| "Unbound".into())
+                                    };
+                                    ui.monospace(binding_txt);
+                                    if ui
+                                        .button(if is_cap { "Cancel" } else { "Rebind" })
+                                        .clicked()
+                                    {
+                                        state.capturing_shortcut =
+                                            if is_cap { None } else { Some(act) };
+                                    }
+                                    ui.end_row();
+                                }
+                            });
                     });
                 }
 
@@ -589,6 +818,46 @@ pub fn show_autoplaylist_dialog(
         dlg.open = open;
     }
     submitted
+}
+
+pub fn show_rename_playlist_dialog(
+    ctx: &egui::Context,
+    dlg: &mut RenamePlaylistDialog,
+) -> Option<(usize, String)> {
+    if !dlg.open {
+        return None;
+    }
+    let Some(idx) = dlg.playlist_idx else {
+        dlg.open = false;
+        return None;
+    };
+    let mut result = None;
+    let mut open = dlg.open;
+    egui::Window::new("Rename Playlist")
+        .open(&mut open)
+        .default_size([320.0, 110.0])
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Name:");
+                let resp = ui.text_edit_singleline(&mut dlg.name);
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if enter && !dlg.name.trim().is_empty() {
+                    result = Some((idx, dlg.name.trim().to_string()));
+                }
+            });
+            ui.separator();
+            let valid = !dlg.name.trim().is_empty();
+            if ui.add_enabled(valid, egui::Button::new("Rename")).clicked() {
+                result = Some((idx, dlg.name.trim().to_string()));
+            }
+        });
+    if result.is_some() || !open {
+        dlg.open = false;
+        dlg.playlist_idx = None;
+    } else {
+        dlg.open = open;
+    }
+    result
 }
 
 pub fn show_file_ops_dialog(
@@ -861,4 +1130,55 @@ pub fn show_masstagger_dialog(
         dlg.open = open;
     }
     action
+}
+
+pub fn show_open_location_dialog(
+    ctx: &egui::Context,
+    dlg: &mut OpenLocationDialog,
+) -> Option<(String, Option<String>)> {
+    if !dlg.open {
+        return None;
+    }
+    let mut submitted = None;
+    let mut open = dlg.open;
+    egui::Window::new("Open Location (HTTP Radio / Stream)")
+        .open(&mut open)
+        .default_size([440.0, 140.0])
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("URL:");
+                ui.add_sized(
+                    [360.0, 20.0],
+                    egui::TextEdit::singleline(&mut dlg.url)
+                        .hint_text("https://stream.example.com/radio.mp3"),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("Title (opt):");
+                ui.add_sized(
+                    [360.0, 20.0],
+                    egui::TextEdit::singleline(&mut dlg.name).hint_text("Optional Station Name"),
+                );
+            });
+            ui.separator();
+            let valid = dlg.url.trim().starts_with("http://") || dlg.url.trim().starts_with("https://");
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(valid, egui::Button::new("Add & Play"))
+                    .clicked()
+                {
+                    let name = dlg.name.trim();
+                    submitted = Some((
+                        dlg.url.trim().to_string(),
+                        (!name.is_empty()).then(|| name.to_string()),
+                    ));
+                }
+            });
+        });
+    if submitted.is_some() || !open {
+        dlg.open = false;
+    } else {
+        dlg.open = open;
+    }
+    submitted
 }

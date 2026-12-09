@@ -1,8 +1,8 @@
-use crate::{AudioError, SharedPlaybackMetrics};
+use crate::{AudioError, SharedPlaybackMetrics, SmoothGain};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use wasapi::{
     DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat, calculate_period_100ns,
     initialize_mta,
@@ -95,7 +95,10 @@ fn run_wasapi_thread(
     stop_flag: Arc<AtomicBool>,
     init_tx: crossbeam_channel::Sender<WasapiInitResult>,
 ) {
-    let _ = initialize_mta();
+    let hr = initialize_mta();
+    if hr.is_err() {
+        debug!("WASAPI initialize_mta returned HRESULT: {hr:?}");
+    }
 
     let enumerator = match DeviceEnumerator::new() {
         Ok(e) => e,
@@ -234,7 +237,9 @@ fn run_wasapi_thread(
     let buffer_frames = audio_client.get_buffer_size().unwrap_or(480) as usize;
 
     let silence = vec![0u8; buffer_frames * blockalign];
-    let _ = render_client.write_to_device(&silence, None);
+    if let Err(e) = render_client.write_to_device(&silence, None) {
+        warn!("WASAPI pre-roll silence write failed: {e}");
+    }
     if let Err(e) = audio_client.start_stream() {
         let _ = init_tx.send(Err((
             AudioError::Cpal(format!("WASAPI start: {e}")),
@@ -253,6 +258,7 @@ fn run_wasapi_thread(
     )));
 
     let mut local_gen = metrics.flush_req.load(Ordering::Relaxed);
+    let mut smooth_gain = SmoothGain::new(metrics.volume());
     let mut float_buf = vec![0.0_f32; buffer_frames * out_channels];
     let mut byte_buf = vec![0_u8; buffer_frames * blockalign];
 
@@ -299,6 +305,9 @@ fn run_wasapi_thread(
             }
             if avail < samples_needed {
                 float_buf[avail..].fill(0.0);
+            }
+            if avail > 0 {
+                smooth_gain.apply_interleaved(&mut float_buf[..avail], out_channels, metrics.volume());
             }
             encode_wasapi_samples(&float_buf, sample_type, bits_per_sample, &mut byte_buf);
         }

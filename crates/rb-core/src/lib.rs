@@ -144,6 +144,13 @@ impl Track {
             _ => self.audio.duration_ms,
         }
     }
+
+    /// Returns true when the track points to a live HTTP/HTTPS radio stream.
+    pub fn is_stream(&self) -> bool {
+        self.path
+            .to_str()
+            .is_some_and(|s| s.starts_with("http://") || s.starts_with("https://"))
+    }
 }
 
 /// Named playlist containing ordered track IDs.
@@ -179,7 +186,34 @@ pub enum PlaybackOrder {
     Default,
     RepeatPlaylist,
     RepeatTrack,
+    Random,
     ShuffleTracks,
+    ShuffleAlbums,
+    ShuffleFolders,
+}
+
+impl PlaybackOrder {
+    pub const ALL: [Self; 7] = [
+        Self::Default,
+        Self::RepeatPlaylist,
+        Self::RepeatTrack,
+        Self::Random,
+        Self::ShuffleTracks,
+        Self::ShuffleAlbums,
+        Self::ShuffleFolders,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::RepeatPlaylist => "Repeat (playlist)",
+            Self::RepeatTrack => "Repeat (track)",
+            Self::Random => "Random",
+            Self::ShuffleTracks => "Shuffle (tracks)",
+            Self::ShuffleAlbums => "Shuffle (albums)",
+            Self::ShuffleFolders => "Shuffle (folders)",
+        }
+    }
 }
 
 /// Formats milliseconds as `[HH:]MM:SS`.

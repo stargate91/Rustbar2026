@@ -1,5 +1,6 @@
 use rb_core::{AudioProperties, ReplayGainInfo, TagMap, Track, TrackId};
 use std::path::{Path, PathBuf};
+use tracing::warn;
 
 const COMPANION_EXTENSIONS: &[&str] = &[
     "flac", "wv", "ape", "opus", "ogg", "mp3", "m4a", "wav", "aiff", "aif",
@@ -51,6 +52,13 @@ pub fn parse_cue_file(cue_path: &Path) -> std::io::Result<Vec<Track>> {
                         break;
                     }
                 }
+            }
+            if !t.path.is_file() {
+                warn!(
+                    "CUE '{}' references missing audio file '{}'",
+                    cue_path.display(),
+                    t.path.display()
+                );
             }
         }
     }

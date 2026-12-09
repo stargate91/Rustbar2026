@@ -103,9 +103,14 @@ pub fn show_abx_window(
     let mut action = None;
     let mut open = state.open;
 
+    let ready = state.track_a.is_some() && state.track_b.is_some();
+    if playback_state == PlaybackState::Stopped {
+        state.active_slot = None;
+    }
+
     egui::Window::new("ABX Blind Comparator")
         .open(&mut open)
-        .default_size([460.0, 280.0])
+        .default_size([460.0, 290.0])
         .show(ctx, |ui| {
             let label_for = |opt: &Option<Track>| -> String {
                 match opt {
@@ -114,15 +119,30 @@ pub fn show_abx_window(
                         t.path.file_name().and_then(|s| s.to_str()).unwrap_or(""),
                         t.audio.codec
                     ),
-                    None => "(None selected — select 2 tracks in playlist)".into(),
+                    None => "(None selected - select 2 tracks in playlist)".into(),
                 }
             };
 
-            ui.label(format!("Track A: {}", label_for(&state.track_a)));
-            ui.label(format!("Track B: {}", label_for(&state.track_b)));
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(format!("Track A: {}", label_for(&state.track_a)));
+                    ui.label(format!("Track B: {}", label_for(&state.track_b)));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(ready, egui::Button::new("Swap A/B"))
+                        .clicked()
+                    {
+                        std::mem::swap(&mut state.track_a, &mut state.track_b);
+                        state.trials.clear();
+                        state.active_slot = None;
+                        state.next_random_x();
+                        action = Some(AbxAction::Stop);
+                    }
+                });
+            });
             ui.separator();
 
-            let ready = state.track_a.is_some() && state.track_b.is_some();
             ui.add_enabled_ui(ready, |ui| {
                 let seek_pos = if playback_state == PlaybackState::Stopped {
                     0
@@ -130,10 +150,23 @@ pub fn show_abx_window(
                     current_pos_ms
                 };
 
+                let (key_a, key_b, key_x) = if !ctx.egui_wants_keyboard_input() {
+                    ctx.input(|i| {
+                        (
+                            i.key_pressed(egui::Key::A),
+                            i.key_pressed(egui::Key::B),
+                            i.key_pressed(egui::Key::X),
+                        )
+                    })
+                } else {
+                    (false, false, false)
+                };
+
                 ui.horizontal(|ui| {
-                    if ui
-                        .selectable_label(state.active_slot == Some('A'), "Play A")
+                    if (ui
+                        .selectable_label(state.active_slot == Some('A'), "Play A (A)")
                         .clicked()
+                        || key_a)
                         && let Some(ref a) = state.track_a
                     {
                         state.active_slot = Some('A');
@@ -142,9 +175,10 @@ pub fn show_abx_window(
                             seek_ms: seek_pos,
                         });
                     }
-                    if ui
-                        .selectable_label(state.active_slot == Some('B'), "Play B")
+                    if (ui
+                        .selectable_label(state.active_slot == Some('B'), "Play B (B)")
                         .clicked()
+                        || key_b)
                         && let Some(ref b) = state.track_b
                     {
                         state.active_slot = Some('B');
@@ -154,8 +188,9 @@ pub fn show_abx_window(
                         });
                     }
                     if ui
-                        .selectable_label(state.active_slot == Some('X'), "Play X")
+                        .selectable_label(state.active_slot == Some('X'), "Play X (X)")
                         .clicked()
+                        || key_x
                     {
                         let target = if state.current_x_is_b {
                             state.track_b.as_ref()

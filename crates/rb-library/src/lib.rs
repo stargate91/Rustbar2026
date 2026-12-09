@@ -1,4 +1,5 @@
 pub mod cue;
+pub mod m3u;
 pub mod masstagger;
 pub mod ops;
 
@@ -14,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::UNIX_EPOCH;
 use thiserror::Error;
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 #[derive(Debug, Error)]
 pub enum LibraryError {
@@ -263,7 +264,13 @@ impl LibraryDb {
 
         let cue_audio_props: HashMap<PathBuf, AudioProperties> = cue_backed_paths
             .par_iter()
-            .filter_map(|p| read_track_metadata(p).ok().map(|t| (p.clone(), t.audio)))
+            .filter_map(|p| match read_track_metadata(p) {
+                Ok(t) => Some((p.clone(), t.audio)),
+                Err(e) => {
+                    warn!("Failed to read CUE audio properties '{}': {e}", p.display());
+                    None
+                }
+            })
             .collect();
 
         let tx = self.conn.transaction()?;
@@ -274,7 +281,7 @@ impl LibraryDb {
                     stats.tracks_updated += 1;
                 }
                 Err(e) => {
-                    debug!("Failed to parse audio metadata: {e}");
+                    warn!("Failed to parse audio metadata: {e}");
                     stats.errors += 1;
                 }
             }
@@ -398,6 +405,14 @@ impl LibraryDb {
             params![track_id.0, now],
         )?;
         Ok(now)
+    }
+
+    pub fn set_track_rating(&self, track_id: TrackId, rating: Option<u8>) -> Result<(), LibraryError> {
+        self.conn.execute(
+            "UPDATE tracks SET rating = ?2 WHERE id = ?1",
+            params![track_id.0, rating.map(|r| r as i64)],
+        )?;
+        Ok(())
     }
 
     pub fn load_playlists(&self) -> Result<Vec<Playlist>, LibraryError> {
@@ -557,6 +572,7 @@ fn upsert_track_tx(tx: &rusqlite::Transaction<'_>, track: &Track) -> Result<Trac
             rg_track_peak = COALESCE(excluded.rg_track_peak, tracks.rg_track_peak),
             rg_album_gain = COALESCE(excluded.rg_album_gain, tracks.rg_album_gain),
             rg_album_peak = COALESCE(excluded.rg_album_peak, tracks.rg_album_peak),
+            rating = COALESCE(excluded.rating, tracks.rating),
             added_unix = CASE WHEN tracks.added_unix > 0 THEN tracks.added_unix ELSE excluded.added_unix END,
             last_played_unix = COALESCE(tracks.last_played_unix, excluded.last_played_unix)",
         params![
@@ -686,6 +702,7 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
                     ItemKey::Comment => "COMMENT",
                     ItemKey::Label => "PUBLISHER",
                     ItemKey::Conductor => "CONDUCTOR",
+                    ItemKey::Lyrics | ItemKey::UnsyncLyrics => "LYRICS",
                     ItemKey::TrackTitle
                     | ItemKey::TrackArtist
                     | ItemKey::AlbumTitle
@@ -696,7 +713,11 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
                     | ItemKey::TrackNumber
                     | ItemKey::DiscNumber => continue,
                     other => {
-                        key_owned = format!("{other:?}").to_ascii_uppercase();
+                        if let Some(mapped) = other.map_key(lofty::tag::TagType::VorbisComments) {
+                            key_owned = mapped.to_ascii_uppercase();
+                        } else {
+                            key_owned = format!("{other:?}").to_ascii_uppercase();
+                        }
                         key_owned.as_str()
                     }
                 };
@@ -821,8 +842,10 @@ mod tests {
         assert_eq!(pls[0].tracks, vec![tid]);
 
         let played_ts = db.increment_play_count(tid).unwrap();
+        db.set_track_rating(tid, Some(4)).unwrap();
         let reloaded = db.load_all_tracks().unwrap();
         assert_eq!(reloaded[0].play_count, 4);
+        assert_eq!(reloaded[0].rating, Some(4));
         assert_eq!(reloaded[0].added_unix_secs, 1700000100);
         assert_eq!(reloaded[0].last_played_unix_secs, Some(played_ts));
     }

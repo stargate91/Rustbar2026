@@ -106,10 +106,61 @@ pub fn write_track_tags(
     set_or_remove(tag, ItemKey::RecordingDate, "DATE");
     set_or_remove(tag, ItemKey::Composer, "COMPOSER");
     set_or_remove(tag, ItemKey::Comment, "COMMENT");
+    set_or_remove(tag, ItemKey::Label, "PUBLISHER");
+    set_or_remove(tag, ItemKey::Conductor, "CONDUCTOR");
+    set_or_remove(tag, ItemKey::Lyrics, "LYRICS");
     set_or_remove(tag, ItemKey::ReplayGainTrackGain, "REPLAYGAIN_TRACK_GAIN");
     set_or_remove(tag, ItemKey::ReplayGainTrackPeak, "REPLAYGAIN_TRACK_PEAK");
     set_or_remove(tag, ItemKey::ReplayGainAlbumGain, "REPLAYGAIN_ALBUM_GAIN");
     set_or_remove(tag, ItemKey::ReplayGainAlbumPeak, "REPLAYGAIN_ALBUM_PEAK");
+
+    const HANDLED_KEYS: &[&str] = &[
+        "TITLE",
+        "ARTIST",
+        "ALBUM",
+        "GENRE",
+        "TRACKNUMBER",
+        "DISCNUMBER",
+        "ALBUM ARTIST",
+        "DATE",
+        "COMPOSER",
+        "COMMENT",
+        "PUBLISHER",
+        "CONDUCTOR",
+        "LYRICS",
+        "REPLAYGAIN_TRACK_GAIN",
+        "REPLAYGAIN_TRACK_PEAK",
+        "REPLAYGAIN_ALBUM_GAIN",
+        "REPLAYGAIN_ALBUM_PEAK",
+    ];
+    let tag_type = tag.tag_type();
+    let existing_extra: Vec<(ItemKey, String)> = tag
+        .items()
+        .filter_map(|it| {
+            let k = it.key();
+            let name = k
+                .map_key(lofty::tag::TagType::VorbisComments)
+                .map(|s| s.to_ascii_uppercase())
+                .unwrap_or_else(|| format!("{k:?}").to_ascii_uppercase());
+            (!HANDLED_KEYS.contains(&name.as_str())).then_some((k, name))
+        })
+        .collect();
+    for (ik, name) in existing_extra {
+        if tags.get_first(&name).is_none() {
+            tag.remove_key(ik);
+        }
+    }
+    for (k, vals) in tags.iter() {
+        if HANDLED_KEYS.contains(&k) {
+            continue;
+        }
+        if let Some(v) = vals.first()
+            && let Some(ik) = ItemKey::from_key(tag_type, k)
+                .or_else(|| ItemKey::from_key(lofty::tag::TagType::VorbisComments, k))
+        {
+            tag.insert_text(ik, v.clone());
+        }
+    }
 
     tagged_file.save_to_path(path, WriteOptions::default())?;
     Ok(())

@@ -59,13 +59,15 @@ impl OsMediaControls {
         let Some(ref mut mc) = self.inner else {
             return;
         };
-        let _ = mc.set_metadata(MediaMetadata {
+        if let Err(e) = mc.set_metadata(MediaMetadata {
             title,
             artist,
             album,
             cover_url: None,
             duration: Some(Duration::from_millis(duration_ms)),
-        });
+        }) {
+            warn!("Failed to update OS media metadata: {e:?}");
+        }
     }
 
     pub fn set_playing(&mut self, playing: bool, position_ms: u64) {
@@ -78,14 +80,18 @@ impl OsMediaControls {
         } else {
             MediaPlayback::Paused { progress: pos }
         };
-        let _ = mc.set_playback(pb);
+        if let Err(e) = mc.set_playback(pb) {
+            warn!("Failed to update OS playback state: {e:?}");
+        }
     }
 
     pub fn set_stopped(&mut self) {
         let Some(ref mut mc) = self.inner else {
             return;
         };
-        let _ = mc.set_playback(MediaPlayback::Stopped);
+        if let Err(e) = mc.set_playback(MediaPlayback::Stopped) {
+            warn!("Failed to update OS stopped state: {e:?}");
+        }
     }
 }
 
